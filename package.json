@@ -1,0 +1,19 @@
+{
+  "name": "monitor-agent",
+  "version": "1.0.0",
+  "main": "dist/main.js",
+  "scripts": {
+    "copy:ui": "node -e \"require('fs').cpSync('src/ui', 'dist/ui', { recursive: true })\"",
+    "build": "tsc && npm run copy:ui",
+    "watch:tsc": "tsc --watch --preserveWatchOutput",
+    "dev": "npm run copy:ui && concurrently -k \"npm:watch:tsc\" \"nodemon --watch dist/main.js --delay 1 --exec \\\"electron .\\\"\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "concurrently": "^10.1.0",
+    "electron": "^33.0.0",
+    "nodemon": "^3.1.14",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

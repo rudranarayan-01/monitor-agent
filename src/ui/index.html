@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Workspace Client</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- VIEW 1: SIGN IN -->
+  <main id="loginView" class="shell shell-centered">
+    <section class="auth-panel">
+      <div class="brand-row">
+        <span class="brand-mark"></span>
+        <span id="loginCompanyName" class="brand-name">My Workspace</span>
+      </div>
+
+      <h1>Sign in to your workspace</h1>
+      <p class="subtitle">Use your organization credentials to start your work session.</p>
+
+      <form id="loginForm" novalidate>
+        <div class="field">
+          <label for="emailInput">Work email</label>
+          <input id="emailInput" type="email" autocomplete="username" placeholder="name@company.com" required />
+        </div>
+
+        <div class="field">
+          <label for="passwordInput">Password</label>
+          <input id="passwordInput" type="password" autocomplete="current-password" placeholder="Enter password" required />
+        </div>
+
+        <p id="loginError" class="error-text" role="alert"></p>
+
+        <button id="loginBtn" type="submit" class="btn-primary">Sign In</button>
+      </form>
+
+      <div class="auth-footer">
+        <span>Workstation</span>
+        <span id="loginDeviceName" class="mono">—</span>
+      </div>
+    </section>
+  </main>
+
+  <!-- VIEW 2: WORKSPACE & WORKING HOURS DASHBOARD -->
+  <main id="dashboardView" class="shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark"></span>
+        <div>
+          <div id="dashCompanyName" class="topbar-title">My Workspace</div>
+          <div id="dashUserMeta" class="topbar-sub">user@company.com</div>
+        </div>
+      </div>
+
+      <button id="logoutBtn" type="button" class="btn-secondary">Sign Out</button>
+    </header>
+
+    <div class="content">
+      <section class="summary-grid">
+        <article class="card">
+          <div class="card-label">Current Shift Duration</div>
+          <div id="shiftElapsed" class="metric-value mono">00:00:00</div>
+          <div class="card-note">Started today at <span id="shiftStartTime" class="mono">--:--</span></div>
+        </article>
+
+        <article class="card">
+          <div class="card-label">Standard Daily Schedule</div>
+          <div id="dailyTarget" class="metric-value mono">08h 00m</div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="shiftProgressBar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div id="remainingText" class="card-note">8h 00m remaining in standard shift</div>
+        </article>
+      </section>
+
+      <section class="card info-section">
+        <h2>Session &amp; Organization Details</h2>
+        <dl class="detail-list">
+          <div class="detail-row">
+            <dt>Organization</dt>
+            <dd id="detailCompany">IVTEX Technologies</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Signed-in Account</dt>
+            <dd id="detailEmail">—</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Access Role</dt>
+            <dd id="detailRole" class="capitalize">—</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Assigned Workstation</dt>
+            <dd id="detailDevice" class="mono">—</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Attendance Status</dt>
+            <dd><span class="status-dot"></span>Clocked In</dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+  </main>
+
+  <!-- VIEW 2A: EMPLOYEE WORKING HOURS VIEW (role === 'user') -->
+  <main id="employeeView" class="shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark"></span>
+        <div>
+          <div id="empCompanyName" class="topbar-title">Texori Workspace</div>
+          <div id="empUserMeta" class="topbar-sub">user@company.com • WORKSTATION</div>
+        </div>
+      </div>
+
+      <button id="empLogoutBtn" type="button" class="btn-secondary">Sign Out</button>
+    </header>
+
+    <div class="content">
+      <section class="summary-grid">
+        <article class="card">
+          <div class="card-label">Current Shift Duration</div>
+          <div id="shiftElapsed" class="metric-value mono">00:00:00</div>
+          <div class="card-note">Started today at <span id="shiftStartTime" class="mono">--:--</span></div>
+        </article>
+
+        <article class="card">
+          <div class="card-label">Standard Daily Schedule</div>
+          <div id="dailyTarget" class="metric-value mono">08h 00m</div>
+          <div class="progress-track" aria-hidden="true">
+            <div id="shiftProgressBar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <div id="remainingText" class="card-note">8h 00m remaining in standard shift</div>
+        </article>
+      </section>
+
+      <section class="card info-section">
+        <h2>Session &amp; Organization Details</h2>
+        <dl class="detail-list">
+          <div class="detail-row">
+            <dt>Organization</dt>
+            <dd id="detailCompany">System Monitor</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Signed-in Account</dt>
+            <dd id="detailEmail">—</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Access Role</dt>
+            <dd id="detailRole" class="capitalize">—</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Assigned Workstation</dt>
+            <dd id="detailDevice" class="mono">—</dd>
+          </div>
+          <div class="detail-row">
+            <dt>Attendance Status</dt>
+            <dd><span class="status-dot"></span>Clocked In</dd>
+          </div>
+        </dl>
+      </section>
+    </div>
+  </main>
+
+<!-- VIEW 2B: ADMIN MONITORING DASHBOARD (role === 'admin' | 'manager') -->
+  <main id="adminView" class="shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark"></span>
+        <div>
+          <div id="adminCompanyName" class="topbar-title">System Monitor</div>
+          <div id="adminUserMeta" class="topbar-sub">admin@company.com • Admin Console</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="adminRefreshBtn" type="button" class="btn-secondary">Refresh</button>
+        <button id="adminLogoutBtn" type="button" class="btn-secondary">Sign Out</button>
+      </div>
+    </header>
+
+    <div class="content content-wide">
+      <section class="admin-kpis">
+        <article class="card">
+          <div class="card-label">Users Tracked</div>
+          <div id="kpiUsers" class="metric-value mono">0</div>
+          <div class="card-note">Active accounts in window</div>
+        </article>
+
+        <article class="card">
+          <div class="card-label">Total Active Time</div>
+          <div id="kpiActiveTime" class="metric-value mono">00m</div>
+          <div class="card-note">Combined active usage</div>
+        </article>
+
+        <article class="card">
+          <div class="card-label">Total Idle Time</div>
+          <div id="kpiIdleTime" class="metric-value mono">00m</div>
+          <div class="card-note">Combined idle duration</div>
+        </article>
+      </section>
+
+      <section class="card">
+        <div class="table-toolbar">
+          <h2>User-Wise Application Usage</h2>
+          <div class="filter-group">
+            <select id="windowHoursSelect" aria-label="Time window">
+              <option value="24" selected>Last 24h</option>
+              <option value="168">Last 7 days</option>
+              <option value="720">Last 30 days</option>
+            </select>
+            <input id="deviceFilterInput" type="text" placeholder="Filter by deviceId..." />
+            <button id="applyFilterBtn" type="button" class="btn-secondary">Apply</button>
+          </div>
+        </div>
+
+        <p id="adminStatusMsg" class="muted-note"></p>
+
+        <div id="userSummaryList" class="user-summary-list">
+          <div class="empty-cell">No usage summary loaded yet.</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="./renderer.js"></script>
+</body>
+</html>
