@@ -9,7 +9,10 @@ import {
 } from "./auth/authStore.js";
 import { getWindowsSnapshot } from "./telemetry/windowsTelemetry.js";
 import { TelemetryBatcher } from "./telemetry/telemetrySender.js";
-import { collectSystemInventory, getDeterministicDeviceId } from "./system-info.js";
+import {
+  collectSystemInventory,
+  getDeterministicDeviceId,
+} from "./system-info.js";
 import type { AppSessionView } from "./preload.js";
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:3000";
@@ -75,12 +78,12 @@ async function syncDeviceProfileToBackend(): Promise<void> {
 
 function createMainWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 860,
-    height: 580,
-    minWidth: 740,
-    minHeight: 500,
+    width: 980,
+    height: 660,
+    minWidth: 760,
+    minHeight: 540,
     title: `${COMPANY_NAME} — Workspace`,
-    backgroundColor: "#f6f8fa",
+    backgroundColor: "#09090b",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -124,6 +127,9 @@ function startSilentTelemetry(): void {
     try {
       const snapshot = await getWindowsSnapshot();
       batcher.recordSnapshot(snapshot);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("telemetry:tick", snapshot);
+      }
     } catch (err) {
       console.error("[Telemetry Error]", err);
     } finally {
@@ -135,6 +141,21 @@ function startSilentTelemetry(): void {
     if (!currentSession) return;
     void batcher.flush(false);
   }, 15000);
+}
+
+function ensureAdminAccess():
+  | { ok: true; token: string }
+  | { ok: false; message: string } {
+  if (!currentSession?.accessToken) {
+    return { ok: false, message: "Not authenticated." };
+  }
+  if (currentSession.role !== "admin" && currentSession.role !== "manager") {
+    return {
+      ok: false,
+      message: "Forbidden: admin or manager role required.",
+    };
+  }
+  return { ok: true, token: currentSession.accessToken };
 }
 
 ipcMain.handle("app:get-state", () => buildViewState());
@@ -192,16 +213,8 @@ ipcMain.handle("auth:logout", async () => {
 ipcMain.handle(
   "admin:get-telemetry",
   async (_event, params?: { deviceId?: string; limit?: number }) => {
-    if (!currentSession?.accessToken) {
-      return { ok: false, message: "Not authenticated." };
-    }
-
-    if (currentSession.role !== "admin" && currentSession.role !== "manager") {
-      return {
-        ok: false,
-        message: "Forbidden: admin or manager role required.",
-      };
-    }
+    const auth = ensureAdminAccess();
+    if (!auth.ok) return { ok: false, message: auth.message };
 
     try {
       const url = new URL(`${API_BASE_URL}/telemetry`);
@@ -209,9 +222,7 @@ ipcMain.handle(
       url.searchParams.set("limit", String(params?.limit ?? 40));
 
       const res = await fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${currentSession.accessToken}`,
-        },
+        headers: { Authorization: `Bearer ${auth.token}` },
       });
 
       if (!res.ok) {
@@ -232,16 +243,8 @@ ipcMain.handle(
 ipcMain.handle(
   "admin:get-summary",
   async (_event, params?: { deviceId?: string; hours?: number }) => {
-    if (!currentSession?.accessToken) {
-      return { ok: false, message: "Not authenticated." };
-    }
-
-    if (currentSession.role !== "admin" && currentSession.role !== "manager") {
-      return {
-        ok: false,
-        message: "Forbidden: admin or manager role required.",
-      };
-    }
+    const auth = ensureAdminAccess();
+    if (!auth.ok) return { ok: false, message: auth.message };
 
     try {
       const url = new URL(`${API_BASE_URL}/telemetry/summary`);
@@ -249,9 +252,7 @@ ipcMain.handle(
       url.searchParams.set("hours", String(params?.hours ?? 24));
 
       const res = await fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${currentSession.accessToken}`,
-        },
+        headers: { Authorization: `Bearer ${auth.token}` },
       });
 
       if (!res.ok) {
@@ -265,6 +266,112 @@ ipcMain.handle(
       return { ok: true, users };
     } catch {
       return { ok: false, message: "Unable to reach telemetry API." };
+    }
+  },
+);
+
+ipcMain.handle(
+  "admin:get-top-apps",
+  async (
+    _event,
+    params?: {
+      from?: string;
+      to?: string;
+      hours?: number;
+      deviceId?: string;
+      userEmail?: string;
+      status?: "active" | "idle" | "all";
+      topN?: number;
+    },
+  ) => {
+    const auth = ensureAdminAccess();
+    if (!auth.ok) return { ok: false, message: auth.message };
+
+    try {
+      const url = new URL(`${API_BASE_URL}/telemetry/top-apps`);
+      if (params?.from) url.searchParams.set("from", params.from);
+      if (params?.to) url.searchParams.set("to", params.to);
+      if (params?.hours) url.searchParams.set("hours", String(params.hours));
+      if (params?.deviceId) url.searchParams.set("deviceId", params.deviceId);
+      if (params?.userEmail) url.searchParams.set("userEmail", params.userEmail);
+      if (params?.status) url.searchParams.set("status", params.status);
+      if (params?.topN) url.searchParams.set("topN", String(params.topN));
+
+      const res = await fetch(url.toString(), {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          message: `Failed to load top apps (${res.status}).`,
+        };
+      }
+
+      const payload = (await res.json()) as {
+        range?: { from: string; to: string };
+        users?: unknown[];
+      };
+
+      return {
+        ok: true,
+        range: payload.range,
+        users: payload.users ?? [],
+      };
+    } catch {
+      return { ok: false, message: "Unable to reach top-apps endpoint." };
+    }
+  },
+);
+
+ipcMain.handle(
+  "admin:get-user-timeline",
+  async (
+    _event,
+    params?: {
+      from?: string;
+      to?: string;
+      hours?: number;
+      deviceId?: string;
+      userEmail?: string;
+      limit?: number;
+    },
+  ) => {
+    const auth = ensureAdminAccess();
+    if (!auth.ok) return { ok: false, message: auth.message };
+
+    try {
+      const url = new URL(`${API_BASE_URL}/telemetry/user-timeline`);
+      if (params?.from) url.searchParams.set("from", params.from);
+      if (params?.to) url.searchParams.set("to", params.to);
+      if (params?.hours) url.searchParams.set("hours", String(params.hours));
+      if (params?.deviceId) url.searchParams.set("deviceId", params.deviceId);
+      if (params?.userEmail) url.searchParams.set("userEmail", params.userEmail);
+      if (params?.limit) url.searchParams.set("limit", String(params.limit));
+
+      const res = await fetch(url.toString(), {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          message: `Failed to load user timeline (${res.status}).`,
+        };
+      }
+
+      const payload = (await res.json()) as {
+        range?: { from: string; to: string };
+        blocks?: unknown[];
+      };
+
+      return {
+        ok: true,
+        range: payload.range,
+        blocks: payload.blocks ?? [],
+      };
+    } catch {
+      return { ok: false, message: "Unable to reach user-timeline endpoint." };
     }
   },
 );
