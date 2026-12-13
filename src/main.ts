@@ -9,24 +9,25 @@ import {
 } from "./auth/authStore.js";
 import { getWindowsSnapshot } from "./telemetry/windowsTelemetry.js";
 import { TelemetryBatcher } from "./telemetry/telemetrySender.js";
-import { collectSystemInventory } from "./system-info.js";
+import { collectSystemInventory, getDeterministicDeviceId } from "./system-info.js";
 import type { AppSessionView } from "./preload.js";
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:3000";
 const AGENT_API_KEY = process.env.AGENT_API_KEY || "dev-agent-secret-key-12345";
 const COMPANY_NAME = process.env.COMPANY_NAME || "System Monitor";
-const DEVICE_ID = os.hostname();
+const HOSTNAME = os.hostname();
 
 let mainWindow: BrowserWindow | null = null;
 let monitorTimer: NodeJS.Timeout | null = null;
 let flushTimer: NodeJS.Timeout | null = null;
 let isTickRunning = false;
+let currentDeviceId = HOSTNAME;
 
 let currentSession: StoredSession | null = null;
 let shiftStartedAt = new Date().toISOString();
 
 const batcher = new TelemetryBatcher(
-  DEVICE_ID,
+  currentDeviceId,
   `${API_BASE_URL}/telemetry/batch`,
   AGENT_API_KEY,
 );
@@ -37,7 +38,7 @@ function buildViewState(): AppSessionView {
     email: currentSession?.email,
     role: currentSession?.role,
     companyName: COMPANY_NAME,
-    deviceName: DEVICE_ID,
+    deviceName: currentDeviceId,
     shiftStartedAt,
     dailyTargetMinutes: 480,
   };
@@ -47,7 +48,12 @@ async function syncDeviceProfileToBackend(): Promise<void> {
   if (!currentSession?.accessToken) return;
 
   try {
-    const inventory = await collectSystemInventory(DEVICE_ID);
+    const inventory = await collectSystemInventory();
+    if (inventory.deviceId) {
+      currentDeviceId = inventory.deviceId;
+      batcher.setDeviceId(currentDeviceId);
+    }
+
     const res = await fetch(`${API_BASE_URL}/users/me/device`, {
       method: "PATCH",
       headers: {
@@ -133,7 +139,7 @@ function startSilentTelemetry(): void {
 
 ipcMain.handle("app:get-state", () => buildViewState());
 
-ipcMain.handle("system:get-inventory", () => collectSystemInventory(DEVICE_ID));
+ipcMain.handle("system:get-inventory", () => collectSystemInventory());
 
 ipcMain.handle(
   "auth:login",
@@ -263,7 +269,10 @@ ipcMain.handle(
   },
 );
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  currentDeviceId = await getDeterministicDeviceId();
+  batcher.setDeviceId(currentDeviceId);
+
   currentSession = loadSession();
   if (currentSession?.accessToken) {
     batcher.setBearerToken(currentSession.accessToken);

@@ -19,12 +19,26 @@ export class TelemetryBatcher {
   private outbox: TelemetrySessionPayload[] = [];
   private isFlushing = false;
   private bearerToken: string | null = null;
+  private readonly maxOutboxSize = 500;
 
   constructor(
-    private readonly deviceId: string,
+    private deviceId: string,
     private readonly endpointUrl: string,
     private readonly agentApiKey: string,
   ) {}
+
+  setDeviceId(deviceId: string): void {
+    const normalized = deviceId.trim();
+    if (!normalized || normalized === this.deviceId) return;
+
+    this.deviceId = normalized;
+    if (this.current) {
+      this.current.deviceId = normalized;
+    }
+    for (const item of this.outbox) {
+      item.deviceId = normalized;
+    }
+  }
 
   setBearerToken(token: string | null): void {
     this.bearerToken = token;
@@ -107,8 +121,6 @@ export class TelemetryBatcher {
     };
   }
 
-  private readonly maxOutboxSize = 500;
-
   private enqueueFailedBatch(batch: TelemetrySessionPayload[]): void {
     this.outbox.unshift(...batch);
     if (this.outbox.length > this.maxOutboxSize) {
@@ -138,6 +150,7 @@ export class TelemetryBatcher {
         );
         this.outbox.push({ ...this.current });
         this.current.startedAt = nowIso;
+        this.current.endedAt = nowIso;
         this.current.durationSec = 0;
       }
 
@@ -174,19 +187,14 @@ export class TelemetryBatcher {
           });
 
           if (!res.ok) {
-            this.enqueueFailedBatch(batchToSend);
-            console.warn("[Sync] Backend returned non-OK status:", res.status);
-            break;
+            throw new Error(`Telemetry request failed with status ${res.status}`);
           }
 
           const result = await res.json();
           console.log("[Sync] Flushed batch to MongoDB:", result);
-        } catch (err) {
+        } catch (error) {
           this.enqueueFailedBatch(batchToSend);
-          console.warn(
-            "[Sync] Backend unreachable, keeping events in queue:",
-            (err as Error).message,
-          );
+          console.warn("[Sync] Failed to flush telemetry batch.", error);
           break;
         }
       }
