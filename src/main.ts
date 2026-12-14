@@ -1,19 +1,14 @@
 import os from "os";
 import path from "path";
 import { app, BrowserWindow, ipcMain } from "electron";
-import {
-  clearSession,
-  loadSession,
-  saveSession,
-  type StoredSession,
-} from "./auth/authStore.js";
+import { apiClient, ApiError } from "./api/apiClient.js";
 import { getWindowsSnapshot } from "./telemetry/windowsTelemetry.js";
 import { TelemetryBatcher } from "./telemetry/telemetrySender.js";
 import {
   collectSystemInventory,
   getDeterministicDeviceId,
 } from "./system-info.js";
-import type { AppSessionView } from "./preload.js";
+import type { AdminOverviewPayload, AppSessionView } from "./preload.js";
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:3000";
 const AGENT_API_KEY = process.env.AGENT_API_KEY || "dev-agent-secret-key-12345";
@@ -25,8 +20,6 @@ let monitorTimer: NodeJS.Timeout | null = null;
 let flushTimer: NodeJS.Timeout | null = null;
 let isTickRunning = false;
 let currentDeviceId = HOSTNAME;
-
-let currentSession: StoredSession | null = null;
 let shiftStartedAt = new Date().toISOString();
 
 const batcher = new TelemetryBatcher(
@@ -36,10 +29,11 @@ const batcher = new TelemetryBatcher(
 );
 
 function buildViewState(): AppSessionView {
+  const session = apiClient.getSession();
   return {
-    authenticated: Boolean(currentSession),
-    email: currentSession?.email,
-    role: currentSession?.role,
+    authenticated: Boolean(session),
+    email: session?.email,
+    role: session?.role,
     companyName: COMPANY_NAME,
     deviceName: currentDeviceId,
     shiftStartedAt,
@@ -48,7 +42,7 @@ function buildViewState(): AppSessionView {
 }
 
 async function syncDeviceProfileToBackend(): Promise<void> {
-  if (!currentSession?.accessToken) return;
+  if (!apiClient.getSession()) return;
 
   try {
     const inventory = await collectSystemInventory();
@@ -57,20 +51,7 @@ async function syncDeviceProfileToBackend(): Promise<void> {
       batcher.setDeviceId(currentDeviceId);
     }
 
-    const res = await fetch(`${API_BASE_URL}/users/me/device`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${currentSession.accessToken}`,
-      },
-      body: JSON.stringify(inventory),
-    });
-
-    if (!res.ok) {
-      console.warn(
-        `[SystemInfo] Device sync returned non-OK status: ${res.status}`,
-      );
-    }
+    await apiClient.patch("/users/me/device", inventory);
   } catch (err) {
     console.warn("[SystemInfo] Device sync failed:", err);
   }
@@ -121,7 +102,7 @@ function createMainWindow(): void {
 
 function startSilentTelemetry(): void {
   monitorTimer = setInterval(async () => {
-    if (!currentSession || isTickRunning) return;
+    if (!apiClient.getSession() || isTickRunning) return;
     isTickRunning = true;
 
     try {
@@ -138,24 +119,20 @@ function startSilentTelemetry(): void {
   }, 5000);
 
   flushTimer = setInterval(() => {
-    if (!currentSession) return;
+    if (!apiClient.getSession()) return;
     void batcher.flush(false);
   }, 15000);
 }
 
-function ensureAdminAccess():
-  | { ok: true; token: string }
-  | { ok: false; message: string } {
-  if (!currentSession?.accessToken) {
-    return { ok: false, message: "Not authenticated." };
+function ensureAdminAccess(): string | null {
+  const session = apiClient.getSession();
+  if (!session?.accessToken) {
+    return "Not authenticated.";
   }
-  if (currentSession.role !== "admin" && currentSession.role !== "manager") {
-    return {
-      ok: false,
-      message: "Forbidden: admin or manager role required.",
-    };
+  if (session.role !== "admin" && session.role !== "manager") {
+    return "Forbidden: admin or manager role required.";
   }
-  return { ok: true, token: currentSession.accessToken };
+  return null;
 }
 
 ipcMain.handle("app:get-state", () => buildViewState());
@@ -166,34 +143,28 @@ ipcMain.handle(
   "auth:login",
   async (_event, credentials: { email: string; password: string }) => {
     try {
-      const res = await fetch(`${API_BASE_URL}/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(credentials),
+      const data = await apiClient.post<{
+        accessToken: string;
+        refreshToken?: string;
+        role: string;
+        email?: string;
+      }>("/auth/login", credentials, { skipAuth: true });
+
+      apiClient.setSession({
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken,
+        role: data.role,
+        email: data.email ?? credentials.email,
       });
 
-      if (!res.ok) {
-        return { ok: false, message: "Invalid email or password." };
-      }
-
-      const data = (await res.json()) as {
-        accessToken: string;
-        role: string;
-      };
-
-      currentSession = {
-        accessToken: data.accessToken,
-        role: data.role,
-        email: credentials.email,
-      };
       shiftStartedAt = new Date().toISOString();
-
-      saveSession(currentSession);
-      batcher.setBearerToken(currentSession.accessToken);
       void syncDeviceProfileToBackend();
 
       return { ok: true, state: buildViewState() };
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        return { ok: false, message: "Invalid email or password." };
+      }
       return {
         ok: false,
         message: "Unable to connect to authentication server.",
@@ -204,38 +175,30 @@ ipcMain.handle(
 
 ipcMain.handle("auth:logout", async () => {
   await batcher.flush(true);
-  clearSession();
-  currentSession = null;
-  batcher.setBearerToken(null);
+  apiClient.clearAuth();
   return buildViewState();
 });
 
 ipcMain.handle(
   "admin:get-telemetry",
   async (_event, params?: { deviceId?: string; limit?: number }) => {
-    const auth = ensureAdminAccess();
-    if (!auth.ok) return { ok: false, message: auth.message };
+    const authErr = ensureAdminAccess();
+    if (authErr) return { ok: false, message: authErr };
 
     try {
-      const url = new URL(`${API_BASE_URL}/telemetry`);
-      if (params?.deviceId) url.searchParams.set("deviceId", params.deviceId);
-      url.searchParams.set("limit", String(params?.limit ?? 40));
-
-      const res = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${auth.token}` },
+      const records = await apiClient.get("/telemetry", {
+        query: {
+          deviceId: params?.deviceId,
+          limit: params?.limit ?? 40,
+        },
       });
-
-      if (!res.ok) {
-        return {
-          ok: false,
-          message: `Failed to load telemetry (${res.status}).`,
-        };
-      }
-
-      const records = await res.json();
       return { ok: true, records };
-    } catch {
-      return { ok: false, message: "Unable to reach telemetry API." };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error ? err.message : "Unable to reach telemetry API.",
+      };
     }
   },
 );
@@ -243,29 +206,23 @@ ipcMain.handle(
 ipcMain.handle(
   "admin:get-summary",
   async (_event, params?: { deviceId?: string; hours?: number }) => {
-    const auth = ensureAdminAccess();
-    if (!auth.ok) return { ok: false, message: auth.message };
+    const authErr = ensureAdminAccess();
+    if (authErr) return { ok: false, message: authErr };
 
     try {
-      const url = new URL(`${API_BASE_URL}/telemetry/summary`);
-      if (params?.deviceId) url.searchParams.set("deviceId", params.deviceId);
-      url.searchParams.set("hours", String(params?.hours ?? 24));
-
-      const res = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${auth.token}` },
+      const users = await apiClient.get("/telemetry/summary", {
+        query: {
+          deviceId: params?.deviceId,
+          hours: params?.hours ?? 24,
+        },
       });
-
-      if (!res.ok) {
-        return {
-          ok: false,
-          message: `Failed to load summary (${res.status}).`,
-        };
-      }
-
-      const users = await res.json();
       return { ok: true, users };
-    } catch {
-      return { ok: false, message: "Unable to reach telemetry API." };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error ? err.message : "Unable to reach telemetry API.",
+      };
     }
   },
 );
@@ -284,42 +241,38 @@ ipcMain.handle(
       topN?: number;
     },
   ) => {
-    const auth = ensureAdminAccess();
-    if (!auth.ok) return { ok: false, message: auth.message };
+    const authErr = ensureAdminAccess();
+    if (authErr) return { ok: false, message: authErr };
 
     try {
-      const url = new URL(`${API_BASE_URL}/telemetry/top-apps`);
-      if (params?.from) url.searchParams.set("from", params.from);
-      if (params?.to) url.searchParams.set("to", params.to);
-      if (params?.hours) url.searchParams.set("hours", String(params.hours));
-      if (params?.deviceId) url.searchParams.set("deviceId", params.deviceId);
-      if (params?.userEmail) url.searchParams.set("userEmail", params.userEmail);
-      if (params?.status) url.searchParams.set("status", params.status);
-      if (params?.topN) url.searchParams.set("topN", String(params.topN));
-
-      const res = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${auth.token}` },
-      });
-
-      if (!res.ok) {
-        return {
-          ok: false,
-          message: `Failed to load top apps (${res.status}).`,
-        };
-      }
-
-      const payload = (await res.json()) as {
+      const payload = await apiClient.get<{
         range?: { from: string; to: string };
         users?: unknown[];
-      };
+      }>("/telemetry/top-apps", {
+        query: {
+          from: params?.from,
+          to: params?.to,
+          hours: params?.hours,
+          deviceId: params?.deviceId,
+          userEmail: params?.userEmail,
+          status: params?.status,
+          topN: params?.topN,
+        },
+      });
 
       return {
         ok: true,
         range: payload.range,
         users: payload.users ?? [],
       };
-    } catch {
-      return { ok: false, message: "Unable to reach top-apps endpoint." };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Unable to reach top-apps endpoint.",
+      };
     }
   },
 );
@@ -337,41 +290,94 @@ ipcMain.handle(
       limit?: number;
     },
   ) => {
-    const auth = ensureAdminAccess();
-    if (!auth.ok) return { ok: false, message: auth.message };
+    const authErr = ensureAdminAccess();
+    if (authErr) return { ok: false, message: authErr };
 
     try {
-      const url = new URL(`${API_BASE_URL}/telemetry/user-timeline`);
-      if (params?.from) url.searchParams.set("from", params.from);
-      if (params?.to) url.searchParams.set("to", params.to);
-      if (params?.hours) url.searchParams.set("hours", String(params.hours));
-      if (params?.deviceId) url.searchParams.set("deviceId", params.deviceId);
-      if (params?.userEmail) url.searchParams.set("userEmail", params.userEmail);
-      if (params?.limit) url.searchParams.set("limit", String(params.limit));
-
-      const res = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${auth.token}` },
-      });
-
-      if (!res.ok) {
-        return {
-          ok: false,
-          message: `Failed to load user timeline (${res.status}).`,
-        };
-      }
-
-      const payload = (await res.json()) as {
+      const payload = await apiClient.get<{
         range?: { from: string; to: string };
         blocks?: unknown[];
-      };
+      }>("/telemetry/user-timeline", {
+        query: {
+          from: params?.from,
+          to: params?.to,
+          hours: params?.hours,
+          deviceId: params?.deviceId,
+          userEmail: params?.userEmail,
+          limit: params?.limit,
+        },
+      });
 
       return {
         ok: true,
         range: payload.range,
         blocks: payload.blocks ?? [],
       };
-    } catch {
-      return { ok: false, message: "Unable to reach user-timeline endpoint." };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Unable to reach user-timeline endpoint.",
+      };
+    }
+  },
+);
+function ensureAdminRole(): string | null {
+  const session = apiClient.getSession();
+  if (!session?.accessToken) {
+    return "Not authenticated.";
+  }
+  if (session.role !== "admin" && session.role !== "manager") {
+    return "Forbidden: admin or manager role required.";
+  }
+  return null;
+}
+ipcMain.handle(
+  "admin:get-overview",
+  async (
+    _event,
+    params?: {
+      from?: string;
+      to?: string;
+      hours?: number;
+      bucketMinutes?: number;
+      deviceId?: string;
+      userEmail?: string;
+      status?: "active" | "idle" | "all";
+      topN?: number;
+    },
+  ) => {
+    const authErr = ensureAdminRole();
+    if (authErr) return { ok: false, message: authErr };
+
+    try {
+      const overview = await apiClient.get<AdminOverviewPayload>(
+        "/telemetry/admin-overview",
+        {
+          query: {
+            from: params?.from,
+            to: params?.to,
+            hours: params?.hours,
+            bucketMinutes: params?.bucketMinutes,
+            deviceId: params?.deviceId,
+            userEmail: params?.userEmail,
+            status: params?.status,
+            topN: params?.topN,
+          },
+        },
+      );
+
+      return { ok: true, overview };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Unable to load admin overview.",
+      };
     }
   },
 );
@@ -380,9 +386,13 @@ app.whenReady().then(async () => {
   currentDeviceId = await getDeterministicDeviceId();
   batcher.setDeviceId(currentDeviceId);
 
-  currentSession = loadSession();
-  if (currentSession?.accessToken) {
-    batcher.setBearerToken(currentSession.accessToken);
+  const restored = apiClient.initFromDisk(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("auth:session-expired");
+    }
+  });
+
+  if (restored) {
     void syncDeviceProfileToBackend();
   }
 

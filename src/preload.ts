@@ -107,6 +107,43 @@ export interface AdminTimelineBlock {
   durationSec: number;
 }
 
+export interface AdminOrgAppShare {
+  appName: string;
+  domain: string;
+  source: string;
+  activeSec: number;
+  idleSec: number;
+  sharePercent: number;
+  userCount: number;
+}
+
+export interface AdminActivityBucket {
+  bucketStart: string;
+  bucketEnd: string;
+  activeSec: number;
+  idleSec: number;
+}
+
+export interface AdminOverviewPayload {
+  range: { from: string; to: string; bucketMinutes: number };
+  kpis: {
+    trackedUsersCount: number;
+    activeDevicesCount: number;
+    totalActiveSec: number;
+    totalIdleSec: number;
+    focusRatioPercent: number;
+    topOrgApp: {
+      appName: string;
+      domain: string;
+      activeSec: number;
+      sharePercent: number;
+    } | null;
+  };
+  appDistribution: AdminOrgAppShare[];
+  hourlyActivity: AdminActivityBucket[];
+  users: AdminUserTopApps[];
+}
+
 contextBridge.exposeInMainWorld("workspaceApi", {
   getInitialState: (): Promise<AppSessionView> =>
     ipcRenderer.invoke("app:get-state"),
@@ -155,4 +192,25 @@ contextBridge.exposeInMainWorld("workspaceApi", {
     blocks?: AdminTimelineBlock[];
     message?: string;
   }> => ipcRenderer.invoke("admin:get-user-timeline", params),
+  getAdminOverview: (params?: {
+    from?: string;
+    to?: string;
+    hours?: number;
+    bucketMinutes?: number;
+    deviceId?: string;
+    userEmail?: string;
+    status?: "active" | "idle" | "all";
+    topN?: number;
+  }): Promise<{
+    ok: boolean;
+    overview?: AdminOverviewPayload;
+    message?: string;
+  }> => ipcRenderer.invoke("admin:get-overview", params),
+  onSessionExpired: (callback: () => void): (() => void) => {
+    const listener = () => callback();
+    ipcRenderer.on("auth:session-expired", listener);
+    return () => {
+      ipcRenderer.removeListener("auth:session-expired", listener);
+    };
+  },
 });

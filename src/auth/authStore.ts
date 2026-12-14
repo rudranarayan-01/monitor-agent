@@ -4,6 +4,7 @@ import { app, safeStorage } from 'electron';
 
 export interface StoredSession {
   accessToken: string;
+  refreshToken?: string;
   role: string;
   email: string;
 }
@@ -22,7 +23,11 @@ export function saveSession(session: StoredSession): void {
     const encrypted = safeStorage.encryptString(payload);
     fs.writeFileSync(filePath, encrypted);
   } else {
-    fs.writeFileSync(filePath, Buffer.from(payload, 'utf8').toString('base64'), 'utf8');
+    fs.writeFileSync(
+      filePath,
+      Buffer.from(payload, 'utf8').toString('base64'),
+      'utf8',
+    );
   }
 }
 

@@ -1,5 +1,6 @@
 import os from "os";
 import { app } from "electron";
+import { apiClient } from "../api/apiClient.js";
 
 export interface TelemetrySessionPayload {
   deviceId: string;
@@ -18,7 +19,6 @@ export class TelemetryBatcher {
   private current: TelemetrySessionPayload | null = null;
   private outbox: TelemetrySessionPayload[] = [];
   private isFlushing = false;
-  private bearerToken: string | null = null;
   private readonly maxOutboxSize = 500;
 
   constructor(
@@ -40,9 +40,8 @@ export class TelemetryBatcher {
     }
   }
 
-  setBearerToken(token: string | null): void {
-    this.bearerToken = token;
-  }
+  /** @deprecated Token lifecycle is now managed centrally by apiClient */
+  setBearerToken(_token: string | null): void {}
 
   recordSnapshot(
     snapshot: {
@@ -132,6 +131,16 @@ export class TelemetryBatcher {
     }
   }
 
+  private resolveEndpointPath(): string {
+    try {
+      return new URL(this.endpointUrl).pathname || "/telemetry/batch";
+    } catch {
+      return this.endpointUrl.startsWith("/")
+        ? this.endpointUrl
+        : `/${this.endpointUrl}`;
+    }
+  }
+
   async flush(includeActive = false): Promise<void> {
     if (this.isFlushing) return;
     this.isFlushing = true;
@@ -154,19 +163,10 @@ export class TelemetryBatcher {
         this.current.durationSec = 0;
       }
 
+      const endpointPath = this.resolveEndpointPath();
+
       while (this.outbox.length > 0) {
         const batchToSend = this.outbox.splice(0, 50);
-
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-          "x-device-id": this.deviceId,
-        };
-
-        if (this.bearerToken) {
-          headers.Authorization = `Bearer ${this.bearerToken}`;
-        } else {
-          headers["x-agent-key"] = this.agentApiKey;
-        }
 
         const deviceMeta = {
           hostname: os.hostname(),
@@ -176,21 +176,27 @@ export class TelemetryBatcher {
           agentVersion: app.getVersion(),
         };
 
+        const hasSession = Boolean(apiClient.getSession()?.accessToken);
+        const headers: Record<string, string> = {
+          "x-device-id": this.deviceId,
+        };
+        if (!hasSession && this.agentApiKey) {
+          headers["x-agent-key"] = this.agentApiKey;
+        }
+
         try {
-          const res = await fetch(this.endpointUrl, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
+          const result = await apiClient.post<{ insertedCount?: number }>(
+            endpointPath,
+            {
               deviceMeta,
               events: batchToSend,
-            }),
-          });
+            },
+            {
+              headers,
+              skipAuth: !hasSession,
+            },
+          );
 
-          if (!res.ok) {
-            throw new Error(`Telemetry request failed with status ${res.status}`);
-          }
-
-          const result = await res.json();
           console.log("[Sync] Flushed batch to MongoDB:", result);
         } catch (error) {
           this.enqueueFailedBatch(batchToSend);
